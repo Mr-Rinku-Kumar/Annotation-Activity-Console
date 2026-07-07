@@ -1,0 +1,109 @@
+// components/TaskTicker.tsx (fixed)
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
+
+type Task = { id: string; title: string; updatedAt: number };
+
+export function TaskTicker({ apiBase }: { apiBase: string }) {
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+
+  // (A) Keep a running clock for "x seconds ago"
+  // FIX: Use functional update to avoid stale closure
+  useEffect(() => {
+    const id = setInterval(() => {
+      setTick(t => t + 1);
+    }, 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  // (B) Fetch task when selection changes
+  // FIX: Only fetch when selectedId changes, and don't mutate state directly
+  useEffect(() => {
+    if (!selectedId) {
+      // If no selection, we could clear tasks or do nothing
+      // But we want to keep the list, so do nothing
+      return;
+    }
+
+    let isMounted = true;
+    const controller = new AbortController();
+
+    fetch(`${apiBase}/api/tasks/${selectedId}`, {
+      signal: controller.signal,
+    })
+      .then((r) => {
+        if (!r.ok) {
+          throw new Error(`HTTP ${r.status}`);
+        }
+        return r.json();
+      })
+      .then((t) => {
+        if (!isMounted) return;
+        // FIX: Use functional update to avoid race conditions, and don't push directly
+        setTasks((prev) => {
+          // Check if task already exists
+          const exists = prev.some(task => task.id === t.id);
+          if (exists) {
+            // Update existing task
+            return prev.map(task => 
+              task.id === t.id ? { ...task, ...t } : task
+            );
+          } else {
+            // Add new task (avoid mutation)
+            return [...prev, t];
+          }
+        });
+      })
+      .catch((err) => {
+        if (err.name === 'AbortError') {
+          // Request was aborted, ignore
+          return;
+        }
+        console.error('Failed to fetch task:', err);
+      });
+
+    return () => {
+      isMounted = false;
+      controller.abort();
+    };
+  }, [selectedId, apiBase]);
+
+  // (C) Newest first
+  // FIX: Don't sort in place, create a new array
+  const sorted = useMemo(() => {
+    return [...tasks].sort((a, b) => b.updatedAt - a.updatedAt);
+  }, [tasks]);
+
+  // FIX: Handle empty state
+  if (sorted.length === 0) {
+    return <div className="text-gray-500">No tasks available</div>;
+  }
+
+  return (
+    <ul className="divide-y divide-gray-200">
+      {sorted.map((t) => {
+        // FIX: Use key from task id, not array index
+        const secondsAgo = Math.floor((Date.now() - t.updatedAt) / 1000);
+        const displayTime = secondsAgo < 60 
+          ? `${secondsAgo}s ago` 
+          : `${Math.floor(secondsAgo / 60)}m ago`;
+        
+        return (
+          <li 
+            key={t.id} 
+            onClick={() => setSelectedId(t.id)}
+            className={`py-3 px-4 cursor-pointer hover:bg-gray-50 ${
+              selectedId === t.id ? 'bg-blue-50' : ''
+            }`}
+          >
+            <div className="font-medium">{t.title}</div>
+            <div className="text-sm text-gray-500">
+              Updated {displayTime}
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
